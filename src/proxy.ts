@@ -1,24 +1,12 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { createMiddlewareClient } from "@/lib/supabase/middleware";
 
 // -- Public route allowlist --------------------------------------------
-//
-// Anything not in this list (and not a static-asset prefix) requires a
-// session cookie. The proxy checks cookie *presence* only — Edge runtime
-// can't reach Postgres, so route handlers and Server Components
-// re-validate the session against the DB.
 
 const PUBLIC_PATHS = [
   "/login",
-  "/enroll",
   "/api/health",
-  "/api/auth/bootstrap",
-  "/api/auth/register/options",
-  "/api/auth/register/verify",
-  "/api/auth/login/options",
-  "/api/auth/login/verify",
-  // Logout is public so a client with an expired/missing session can still
-  // call it to clean up the cookie. The route handler is idempotent and
-  // only audits when an actual session exists, so attribution stays sound.
+  "/api/auth/login",
   "/api/auth/logout",
   "/manifest.webmanifest",
   "/icon-192.png",
@@ -39,11 +27,10 @@ function isPublic(pathname: string): boolean {
 
 // -- Security headers --------------------------------------------------
 //
-// Phase 0 trade-offs documented inline:
-// - script-src 'self': strict; if Next.js hydration scripts break, fall
-//   back to 'unsafe-inline' or implement per-request CSP nonces.
-// - style-src 'unsafe-inline': pragmatic for Tailwind v4 runtime CSS
-//   variables. Phase 4 polish: tighten with nonces.
+// script-src 'self': strict; if Next.js hydration scripts break, fall
+// back to 'unsafe-inline' or implement per-request CSP nonces.
+// style-src 'unsafe-inline': pragmatic for Tailwind v4 runtime CSS
+// variables. Phase 4 polish: tighten with nonces.
 
 const CSP = [
   "default-src 'self'",
@@ -67,29 +54,29 @@ function applySecurityHeaders(res: NextResponse): NextResponse {
   return res;
 }
 
-// -- Proxy (Next 16 — formerly "middleware") ---------------------------
+// -- Proxy (Next.js middleware) ----------------------------------------
 //
 // On a missing session we differentiate API vs page requests:
-//  - /api/* → 401 JSON. Method-preserving redirects on a POST/PUT/DELETE
-//    would re-issue the request body to /login (which doesn't accept it).
-//    APIs should signal "not authenticated" with a status code, not a
-//    page redirect, so the client can react appropriately.
-//  - everything else → 303 See Other to /login?from=<path>. 303 forces
-//    the browser to follow with GET regardless of the original method,
-//    avoiding 307's method-preservation footgun.
+//  - /api/* → 401 JSON
+//  - everything else → 303 to /login?from=<path>
 
-export function proxy(req: NextRequest) {
+export async function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl;
-  const cookieName = process.env.SESSION_COOKIE_NAME ?? "session";
-  const sessionId = req.cookies.get(cookieName)?.value;
 
   if (isPublic(pathname)) {
     return applySecurityHeaders(NextResponse.next());
   }
 
-  if (!sessionId) {
+  const { supabase, getResponse } = createMiddlewareClient(req);
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) {
     if (pathname.startsWith("/api/")) {
-      return applySecurityHeaders(NextResponse.json({ error: "unauthenticated" }, { status: 401 }));
+      return applySecurityHeaders(
+        NextResponse.json({ error: "unauthenticated" }, { status: 401 }),
+      );
     }
     const url = req.nextUrl.clone();
     url.pathname = "/login";
@@ -97,7 +84,7 @@ export function proxy(req: NextRequest) {
     return applySecurityHeaders(NextResponse.redirect(url, 303));
   }
 
-  return applySecurityHeaders(NextResponse.next());
+  return applySecurityHeaders(getResponse());
 }
 
 export const config = {
