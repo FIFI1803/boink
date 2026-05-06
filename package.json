@@ -19,7 +19,7 @@
     "test:e2e": "playwright test",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
-    "bootstrap:issue": "tsx scripts/issue-bootstrap.ts"
+    "seed:user": "tsx scripts/seed-user.ts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.10.2",
